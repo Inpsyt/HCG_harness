@@ -19,9 +19,14 @@
 //
 // A command matching a curated set of irreversible/catastrophic patterns
 // (prisma migrate reset, prisma db push --force-reset/--accept-data-loss,
-// SQL DROP DATABASE/TABLE/SCHEMA, TRUNCATE TABLE, `rm -rf` /
-// `Remove-Item -Recurse -Force` on a filesystem/home root, `git push --force`)
+// SQL DROP DATABASE/TABLE/SCHEMA and TRUNCATE TABLE sent through a DB client,
+// a recursive forced delete of a filesystem/drive root, the home directory or
+// the working directory, `git push --force` / `+refspec`)
 // is DENIED unless disabled via env HARNESS_DISABLE_DESTRUCTIVE_GUARD.
+//
+// Scope is closed on purpose (CHANGELOG 0.1.7): `git reset --hard`, `git clean`
+// and `DELETE FROM` are NOT guarded — they are routine on the normal path, so
+// guarding them would turn this cliff-edge guardrail back into a speed bump.
 //
 // Deny mechanism (Claude Code PreToolUse convention): exit 2 with the reason on
 // stderr — Claude Code cancels the tool call and feeds the reason back to Claude.
@@ -32,12 +37,15 @@
 //   2 = deny  (violation detected; stderr reason is returned to the agent)
 //
 // Environment overrides:
-//   HARNESS_DISABLE_DESTRUCTIVE_GUARD truthy => disable the guard.
+//   HARNESS_DISABLE_DESTRUCTIVE_GUARD truthy => disable the guard. Read from the
+//   hook process environment (= the Claude Code session's), so it is a human
+//   switch: the model cannot lift the guard by prefixing its own command.
 //
 // hooks.json invokes this file directly (no run-* launcher: unlike
 // session-start-context there is no env mapping to perform).
 
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -66,11 +74,116 @@ export function isEnvTruthy(value) {
   return v !== "" && v !== "0" && v !== "false" && v !== "no" && v !== "off";
 }
 
-// Destructive rules. Each test(cmd) => true means "deny".
-const RM_RECURSIVE_FORCE =
-  /\brm\s+(?:-[A-Za-z]*r[A-Za-z]*f|-[A-Za-z]*f[A-Za-z]*r)\b|\brm\b(?=[^\n]*\s-[A-Za-z]*r\b)(?=[^\n]*\s-[A-Za-z]*f\b)/;
-const RM_DANGEROUS_TARGET =
-  /(?:^|\s)(?:\/|\/\*|~\/?|\$HOME|\.{1,2})(?:\s|$)|(?:^|\s)[A-Za-z]:\\?(?:\s|$)/;
+// ── Command model ───────────────────────────────────────────────────────────
+// The delete and push rules look at *segments* (the command split on && || ; |
+// and newlines), each tokenized on whitespace with quote characters stripped.
+// Stripping (rather than honoring) quotes is deliberate: `bash -c "rm -rf /"`
+// must still be seen, and `rm -rf "$HOME"` must resolve to the bare target.
+// Segmenting is what keeps `rm -rf dist && git add .` and
+// `git push origin main && tail -f app.log` on the allowed side — the 0.1.6
+// regexes searched the whole line, so an unrelated `.` or `-f` tripped them.
+
+/** Split a command line into token arrays, one per shell segment. */
+export function segments(cmd) {
+  return String(cmd)
+    .split(/&&|\|\||[;|\n]/)
+    .map((seg) =>
+      seg.replace(/\$\(|[()"'`]/g, " ").trim().split(/\s+/).filter(Boolean)
+    )
+    .filter((toks) => toks.length > 0);
+}
+
+/** Path spellings of the home directory a shell on this machine could use. */
+export function homeForms(home) {
+  if (typeof home !== "string" || home === "") return [];
+  const h = home.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (h === "") return [];
+  const out = [h];
+  const drive = /^([a-z]):(\/.*)?$/.exec(h);
+  if (drive) {
+    const rest = drive[2] ?? "";
+    out.push(`/${drive[1]}${rest}`, `/mnt/${drive[1]}${rest}`); // Git Bash, WSL
+  }
+  return out;
+}
+
+const ROOT_TARGETS = new Set([
+  "", // "/" and "/*" normalize to the empty string
+  "~", ".", "..",
+  "$home", "${home}", "$env:userprofile", "$env:home", "$userprofile", "%userprofile%",
+]);
+
+/**
+ * True when a delete target is a filesystem root, a drive root, the home
+ * directory, or the working directory itself — with or without a trailing
+ * slash/glob (`/`, `/*`, `~/`, `~/*`, `./`, `C:\`, `C:\*`, `/c/`, `$HOME/`).
+ * A named subdirectory (`./dist`, `node_modules`, `.next`) is never dangerous.
+ */
+export function isDangerousTarget(token, home = "") {
+  let t = String(token).replace(/\\/g, "/").toLowerCase();
+  let prev;
+  do {
+    prev = t;
+    t = t.replace(/\/\*$/, "").replace(/\/$/, "");
+  } while (t !== prev);
+  if (ROOT_TARGETS.has(t)) return true;
+  if (/^[a-z]:$/.test(t)) return true; // C:
+  if (/^\/(?:mnt\/)?[a-z]$/.test(t)) return true; // /c, /mnt/c
+  return homeForms(home).includes(t);
+}
+
+const DELETE_COMMANDS = new Set(["rm", "remove-item", "ri", "del", "rd", "rmdir"]);
+
+/** A recursive + forced delete aimed at a dangerous target, in any one segment. */
+export function isRootDelete(cmd, home = "") {
+  for (const toks of segments(cmd)) {
+    const at = toks.findIndex((t) => DELETE_COMMANDS.has(t.toLowerCase()));
+    if (at === -1) continue;
+    let recursive = false;
+    let force = false;
+    const targets = [];
+    for (const tok of toks.slice(at + 1)) {
+      const low = tok.toLowerCase();
+      if (low === "--recursive" || /^-rec/.test(low)) recursive = true; // -Recurse
+      else if (low === "--force" || /^-fo/.test(low)) force = true; // -Force
+      else if (/^-[rfdvi]+$/i.test(tok)) {
+        // unix short cluster: -rf, -fr, -r, -f, -Rfv
+        if (/r/i.test(tok)) recursive = true;
+        if (/f/.test(tok)) force = true;
+      } else if (!tok.startsWith("-")) targets.push(tok);
+    }
+    if (recursive && force && targets.some((t) => isDangerousTarget(t, home))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** `git push` with --force, -f, or a `+refspec`. --force-with-lease is allowed. */
+export function isForcePush(cmd) {
+  for (const toks of segments(cmd)) {
+    const git = toks.indexOf("git");
+    if (git === -1) continue;
+    const push = toks.indexOf("push", git + 1);
+    if (push === -1) continue;
+    for (const tok of toks.slice(push + 1)) {
+      if (tok === "--force") return true;
+      if (/^-[A-Za-z]*f[A-Za-z]*$/.test(tok)) return true; // -f, -uf
+      if (/^\+\S/.test(tok)) return true; // +main, +HEAD:main
+    }
+  }
+  return false;
+}
+
+// The SQL rules fire only when the command actually talks to a database.
+// Without this, `git commit -m "... drop table ..."` and
+// `grep "truncate table" src` were denied on the normal path. Ignoring quoted
+// text instead is not an option: `mysql -e "DROP DATABASE x"` is exactly the
+// quoted case this guard exists for.
+const DB_CLIENT =
+  /\b(?:mysql|mariadb|mysqladmin|psql|sqlite3|sqlcmd|mycli|pgcli)\b|\bprisma\s+db\s+execute\b/i;
+
+// Destructive rules. Each test(cmd, ctx) => true means "deny".
 
 export const DESTRUCTIVE_RULES = [
   {
@@ -84,61 +197,66 @@ export const DESTRUCTIVE_RULES = [
   },
   {
     label: "SQL DROP DATABASE/TABLE/SCHEMA",
-    test: (c) => /\bdrop\s+(?:database|table|schema)\b/i.test(c),
+    test: (c) => DB_CLIENT.test(c) && /\bdrop\s+(?:database|table|schema)\b/i.test(c),
   },
   {
     label: "SQL TRUNCATE TABLE",
-    test: (c) => /\btruncate\s+table\b/i.test(c),
+    test: (c) => DB_CLIENT.test(c) && /\btruncate\s+table\b/i.test(c),
   },
   {
-    label: "rm -rf on a filesystem/home root",
-    test: (c) => RM_RECURSIVE_FORCE.test(c) && RM_DANGEROUS_TARGET.test(c),
+    label: "recursive forced delete of a filesystem root, the home directory, or the working directory",
+    test: (c, ctx) => isRootDelete(c, ctx?.home),
   },
   {
-    label: "git push --force (use --force-with-lease, or push a fresh branch)",
-    test: (c) =>
-      /\bgit\s+push\b/.test(c) &&
-      (/--force(?!-with-lease)\b/.test(c) || /\s-f\b/.test(c)),
-  },
-  {
-    label: "Remove-Item -Recurse -Force on a filesystem/home root",
-    test: (c) =>
-      /\bRemove-Item\b(?=[^\n]*\s-Recurse\b)(?=[^\n]*\s-Force\b)/i.test(c) &&
-      RM_DANGEROUS_TARGET.test(c),
+    label: "git push --force or +refspec (use --force-with-lease, or push a fresh branch)",
+    test: (c) => isForcePush(c),
   },
 ];
 
 /**
  * Destructive command guard. Returns { deny, reason }.
- *   opts: { enabled }
+ *   opts: { enabled, home } — `home` is the home directory to treat as a root
+ *   target (omit it to check only the symbolic spellings: ~, $HOME, ...).
  */
 export function checkDestructiveBash(payload, opts) {
-  const { enabled } = opts;
+  const { enabled, home = "" } = opts;
   if (!enabled) return { deny: false };
   if (!payload || !COMMAND_TOOLS.has(payload.tool_name)) return { deny: false };
   const cmd = payload?.tool_input?.command;
   if (typeof cmd !== "string" || cmd.length === 0) return { deny: false };
   for (const rule of DESTRUCTIVE_RULES) {
-    if (rule.test(cmd)) {
+    if (rule.test(cmd, { home })) {
       return {
         deny: true,
         reason:
           `Blocked a destructive/irreversible command (${rule.label}). ` +
-          `If this is intentional and safe, run it yourself or set ` +
-          `HARNESS_DISABLE_DESTRUCTIVE_GUARD=1 for this step.`,
+          `Do not retry it in another spelling. If it is intentional, a human ` +
+          `runs it themselves, or sets HARNESS_DISABLE_DESTRUCTIVE_GUARD=1 in ` +
+          `the environment Claude Code was started from (settings.json "env", ` +
+          `or the launching shell). The guard reads the session environment, ` +
+          `so prefixing the command with the variable does not lift it.`,
       };
     }
   }
   return { deny: false };
 }
 
+function safeHomedir() {
+  try {
+    return homedir();
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Top-level decision for a parsed payload. Returns { deny, reason }.
- * Pure: env is passed in so it is fully testable.
+ * Pure: env and home are passed in so it is fully testable.
  */
-export function evaluate(payload, { env = process.env } = {}) {
+export function evaluate(payload, { env = process.env, home = safeHomedir() } = {}) {
   return checkDestructiveBash(payload, {
     enabled: !isEnvTruthy(env.HARNESS_DISABLE_DESTRUCTIVE_GUARD),
+    home,
   });
 }
 

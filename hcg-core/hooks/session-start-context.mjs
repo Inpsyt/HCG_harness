@@ -60,6 +60,29 @@ export function formatStatus(marker, label = DEFAULT_LABEL) {
   ].join("\n");
 }
 
+/**
+ * pre-push 훅이 저장소에는 있는데 **이 클론에 설치되지 않았는가**.
+ *
+ * git 훅은 clone 으로 따라오지 않는다 — `core.hooksPath` 는 클론마다 설정해야 하고(앱
+ * package.json 의 prepare 가 npm install 때 해 준다), 빠지면 검증 게이트가 조용히 없는 상태가
+ * 된다. 세션당 1회·파일 2개 읽기로 그 침묵을 깬다. 판별 못 하면(워크트리 등 .git 이 파일,
+ * 저장소 아님) false — 틀린 경고보다 침묵이 낫다.
+ */
+export function prePushHookUninstalled(projectRoot, fs = { readFileSync, existsSync }) {
+  try {
+    if (!fs.existsSync(path.join(projectRoot, ".githooks", "pre-push"))) return false;
+    const config = fs.readFileSync(path.join(projectRoot, ".git", "config"), "utf8");
+    return !/^\s*hookspath\s*=/im.test(config);
+  } catch {
+    return false;
+  }
+}
+
+export function formatHookHint() {
+  return "- ⚠ 푸시 전 검증 훅(.githooks/pre-push)이 이 클론에 설치되지 않았습니다 — " +
+    "`git config core.hooksPath .githooks` 를 1회 실행하세요(사용자에게 알리고 실행).";
+}
+
 function main() {
   const projectRoot = process.env.SESSION_START_PROJECT_ROOT || DEFAULT_PROJECT_ROOT;
   const label = process.env.SESSION_CONTEXT_LABEL || DEFAULT_LABEL;
@@ -74,6 +97,7 @@ function main() {
       process.exit(0);
     }
     process.stdout.write(`${formatStatus(marker, label)}\n`);
+    if (prePushHookUninstalled(projectRoot)) process.stdout.write(`${formatHookHint()}\n`);
   } catch {
     // fail-open
   }

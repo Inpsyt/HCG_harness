@@ -27,18 +27,18 @@ description: 공유 계약서(contracts/) 작성·갱신의 포터블 규약 —
 - **design-guide 색상값이 SSOT 다.** 색상·배지 매핑은 CSS 변수로 정의하고 프론트는 하드코딩 금지(변수만 사용).
 - **요청/응답은 1:1.** api-spec 에 정의된 스키마와 구현 I/O 가 정확히 매핑되어야 한다.
 
-## 기계 검증 tier · CI drift 게이트
+## 기계 검증 tier · drift 게이트
 
 산문 대조는 수동 작업에만 의존한다. **프로덕션·장수명 계약은 머신 체크 tier 를 기본**으로 두어 드리프트를 자동·결정적으로 잡는다(spec-driven 문헌: 산문 design doc 은 강제 불가). 계약별 권장 머신 체크:
 
-| 계약 | 머신 체크 형태 | CI 게이트 |
+| 계약 | 머신 체크 형태 | 게이트(pre-push · 선택형 CI) |
 |---|---|---|
 | db-schema | `prisma/schema.prisma` 가 정본, `db-schema.md` 는 사람용 미러 | `prisma validate` + `prisma migrate diff`(스키마↔마이그레이션 정합) |
 | api-spec | **OpenAPI** 문서 또는 `shared-types.ts` 에서 파생한 **Zod** | route 핸들러를 Zod/OpenAPI 로 검증하는 계약 테스트 |
 | shared-types | `.ts` 자체가 머신 체크(typed SSOT) | `tsc --noEmit`(구현이 타입을 그대로 import) |
 | design-guide | CSS 변수 토큰 | 하드코딩 색상값 lint(변수만 허용) |
 
-**CI drift 게이트**: 위 결정적 체크를 CI 에 묶어 계약↔코드가 어긋나면 **빌드를 실패**시킨다. 템플릿·배선: init 이 렌더하는 `.github/workflows/ci.yml` 의 `contract-drift` 잡(`prisma validate` + `migrate diff --exit-code`). 결정적 체크가 못 잡는 *의미적* drift(누락·모순)는 `converge` 워크플로로 보완한다(read-only, 제안 task 산출).
+**drift 게이트**: 위 결정적 체크를 푸시 경계에 묶어 계약↔코드가 어긋나면 **푸시를 막는다**. 배선: init 이 렌더하는 `.githooks/pre-push` — `tsc` 는 앱·계약을 건드린 푸시마다, `prisma validate` + `migrate diff --exit-code` 는 **Prisma 파일(schema.prisma 포함)을 바꾼 푸시에서만** 돈다(shadow DB 미설정·미연결이면 경고 후 통과). PR 협업 프로젝트는 `init --ci` 로 같은 체크를 GitHub Actions(`ci.yml` · `contract-drift.yml`)에도 건다. 결정적 체크가 못 잡는 *의미적* drift(누락·모순)는 `converge` 워크플로로 보완한다(read-only, 제안 task 산출).
 > ⚠ "코드를 스펙에서 100% 재생성, 손수정 금지" 까지는 가지 않는다(과함) — 계약을 *권위*로 두고 머신 체크 + drift 게이트로 정합을 강제하는 *point-in-time 조정* 모델.
 
 ## 변경 절차

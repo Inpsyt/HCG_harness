@@ -16,7 +16,7 @@
 //
 // 사용:
 //   node run-headless.mjs --dir <프로젝트> --prompt-file <파일> \
-//        [--model claude-fable-5] [--fallback claude-opus-5[,claude-sonnet-5]] \
+//        [--model claude-fable-5-2] [--fallback claude-opus-5-5[,claude-sonnet-5-5]] \
 //        [--verify "<셸 명령>"] [--max-resumes 3] [--budget 50] [--out-dir <디렉터리>]
 //
 // 종료 코드: 0 완주 · 10 조용한 미완주(검증 실패) · 20 한도 소진(폴백 고갈) · 1 실행 오류
@@ -113,15 +113,38 @@ function readJson(file) {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
 
-function runClaude({ dir, promptText, model, resumeId, budget, outFile, errFile }) {
+/**
+ * claude CLI 인자 — **프롬프트는 여기에 싣지 않는다**(stdin 으로 보낸다, runClaude 참조).
+ *
+ * Windows 에서 claude 는 .cmd 셔임이라 `shell: true` 로 띄워야 하는데, 그 경우 Node 는 인자를
+ * 이스케이프 없이 공백으로 이어 붙여 cmd.exe 에 넘긴다. 프롬프트를 인자로 실으면 ① 공백마다
+ * 쪼개지고 ② 첫 줄바꿈에서 잘리며 ③ `&` `|` `>` 뒤가 **셸 명령으로 실행된다** —
+ * --dangerously-skip-permissions 경로에서, 훅도 거치지 않고(2026-11-26 재현). 그래서 인자로
+ * 가는 값은 운영자가 CLI 로 준 것뿐이고, 그마저 셸 메타문자가 있으면 거부한다.
+ */
+export function buildClaudeArgs({ model, budget, resumeId } = {}) {
   const args = ["-p", "--output-format", "json", "--dangerously-skip-permissions"];
-  if (model) args.push("--model", model);
-  if (budget) args.push("--max-budget-usd", String(budget));
-  if (resumeId) args.push("--resume", resumeId);
-  args.push(promptText);
+  if (model) args.push("--model", safeArg("--model", model));
+  if (budget) args.push("--max-budget-usd", safeArg("--budget", budget));
+  if (resumeId) args.push("--resume", safeArg("session id", resumeId));
+  return args;
+}
 
-  const r = spawnSync("claude", args, {
+/** 셸을 거쳐도 뜻이 바뀌지 않는 값만 통과시킨다 (모델 ID · 금액 · 세션 UUID). */
+export function safeArg(name, value) {
+  const s = String(value);
+  if (!/^[A-Za-z0-9._:@\[\]/-]+$/.test(s)) {
+    throw new Error(`${name} 값에 허용되지 않는 문자가 있습니다: ${JSON.stringify(s)}`);
+  }
+  return s;
+}
+
+export function runClaude({ dir, promptText, model, resumeId, budget, outFile, errFile, bin = "claude" }) {
+  const args = buildClaudeArgs({ model, budget, resumeId });
+
+  const r = spawnSync(bin, args, {
     cwd: dir,
+    input: promptText, // 프롬프트는 stdin — 셸이 해석할 기회가 없다
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     shell: process.platform === "win32", // Windows 에서 claude 는 .cmd 셔임
@@ -156,6 +179,14 @@ export function main(argv, log = (s) => process.stdout.write(`${s}\n`)) {
   const a = parseArgs(argv);
   if (!a.dir || !a.promptFile) {
     log("usage: run-headless.mjs --dir <d> --prompt-file <f> [--model M] [--fallback M1,M2] [--verify CMD]");
+    return 1;
+  }
+  // 셸을 거치는 인자는 띄우기 전에 한 번에 검증한다 — 폴백 모델명 문제를 한도에 걸린 뒤에야 알면 늦다.
+  try {
+    buildClaudeArgs({ model: a.model, budget: a.budget });
+    for (const m of a.fallback) safeArg("--fallback", m);
+  } catch (e) {
+    log(`[error] ${e.message}`);
     return 1;
   }
   const outDir = a.outDir || path.join(tmpdir(), `hcg-headless-${process.pid}`);

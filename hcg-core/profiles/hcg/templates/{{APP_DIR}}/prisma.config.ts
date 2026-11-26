@@ -9,7 +9,7 @@ export default defineConfig({
   datasource: {
     url: env("DATABASE_URL"),
     // v7 은 마이그레이션 재생(migrate diff --from-migrations 등)에 shadow DB 가 필수.
-    // CI 드리프트 게이트가 서비스 컨테이너를 이 변수로 주입한다 — 미설정이면 생략.
+    // 드리프트 게이트(pre-push 훅 · 선택형 CI)가 이 변수로 shadow DB 를 넘긴다 — 미설정이면 생략.
     ...(process.env.SHADOW_DATABASE_URL
       ? { shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL }
       : {}),

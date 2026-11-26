@@ -1,0 +1,65 @@
+# contract-drift.yml — contracts/db-schema ↔ Prisma 결정론적 드리프트 게이트
+# (선택 항목: `/hcg-core:init --ci`).
+#
+# **Prisma 파일이 바뀐 푸시·PR 에서만 돈다** — 이 검사는 DB 컨테이너를 띄워야 해서
+# 매 푸시마다 돌리기엔 과하다. `paths` 에 schema.prisma 가 반드시 들어가야 한다: 잡으려는
+# 것이 "스키마만 고치고 마이그레이션을 안 만든" 경우이고, 그때 마이그레이션 파일은 안 바뀐다.
+#
+# 스키마·마이그레이션 불일치면 비-0 종료 → 실패.
+# Prisma 7 은 마이그레이션 재생(diff --from-migrations)에 shadow DB 가 필수 —
+# 서비스 컨테이너를 쓰고 prisma.config.ts 가 SHADOW_DATABASE_URL 을 읽는다.
+name: contract-drift
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "{{APP_DIR}}/prisma/**"
+      - "{{APP_DIR}}/prisma.config.ts"
+      - ".github/workflows/contract-drift.yml"
+  pull_request:
+    paths:
+      - "{{APP_DIR}}/prisma/**"
+      - "{{APP_DIR}}/prisma.config.ts"
+      - ".github/workflows/contract-drift.yml"
+
+env:
+  # prisma validate 용 더미 URL — 실제 연결은 shadow DB 에만 한다
+  DATABASE_URL: "mysql://ci:ci@127.0.0.1:3306/ci"
+
+jobs:
+  contract-drift:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_DATABASE: shadow
+          MARIADB_ROOT_PASSWORD: root
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=10
+    env:
+      SHADOW_DATABASE_URL: "mysql://root:root@127.0.0.1:3306/shadow"
+    defaults:
+      run:
+        working-directory: {{APP_DIR}}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "{{APP_DIR}}/package-lock.json"
+      - run: npm ci
+      - run: npx prisma validate
+      # 첫 마이그레이션 전 프로젝트도 게이트가 돌도록 — v7 은 커넥터 판별에 락 파일이 필요
+      - run: mkdir -p prisma/migrations
+      - run: test -f prisma/migrations/migration_lock.toml || printf 'provider = "mysql"\n' > prisma/migrations/migration_lock.toml
+      # v7: --to-schema-datamodel 은 제거됨 — --to-schema 사용
+      - run: >
+          npx prisma migrate diff
+          --from-migrations prisma/migrations
+          --to-schema prisma/schema.prisma
+          --exit-code

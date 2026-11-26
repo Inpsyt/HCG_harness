@@ -45,9 +45,12 @@ function coreMigrate(dir) { coreInit(dir, true, true); }
 /** 이행본 A 와 신규 기준선 B 를 **하네스 레이어만** 비교해 { missing, orphans } 를 낸다.
  * 앱(`apps/web/`)과 그 CI(`.github/`)는 비교 대상이 아니다 — hcg-core 앱 템플릿이 스택 세대를
  * 넘어가면(0.1.4: Next 16·Tailwind 4·Prisma 7) 이행된 구 세대 앱과 신규 앱은 같아질 수 없고,
- * 같아지게 만드는 것(gap-fill 주입·구 파일 삭제)이 곧 사용자 앱 파손이다. */
+ * 같아지게 만드는 것(gap-fill 주입·구 파일 삭제)이 곧 사용자 앱 파손이다.
+ * pre-push 훅(`.githooks/`, hcg-core 0.1.7)도 같은 부류다 — 렌더한 앱 골격의 명령
+ * (lint·tsc·test·build)을 전제하므로 --no-app 재건은 만들지 않는다. */
 function orphanReport(migrated, fresh) {
-  const harness = (f) => !f.startsWith("apps/web/") && !f.startsWith(".github/");
+  const harness = (f) =>
+    !f.startsWith("apps/web/") && !f.startsWith(".github/") && !f.startsWith(".githooks/");
   const A = new Set(walk(migrated));
   const B = new Set(walk(fresh).filter(harness));
   return {

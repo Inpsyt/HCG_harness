@@ -1,5 +1,5 @@
-# ci.yml — 플러그인 repo 자체 검증. 훅(contracts-guard/phase-gate/post-edit-verify/
-# session-start)과 bootstrap 엔진의 단위 테스트를 push/PR 마다 기계가 재실행한다.
+# ci.yml — 플러그인 repo 자체 검증. 두 플러그인의 훅·bootstrap 엔진·무인 러너·템플릿
+# 렌더 단위 테스트(`npm test`)를 push/PR 마다 기계가 재실행한다.
 # 훅은 경로 처리가 OS 민감하므로 ubuntu + windows 매트릭스로 돈다.
 name: ci
 

@@ -7,7 +7,7 @@
 > SessionStart 1종, codex 리뷰는 래퍼 없는 온디맨드 스킬).
 >
 > **hcg-core 의 포터블/프로젝트 경계**는 별도 문서를 두지 않는다 — 루트 `README.md` §1·§3 이
-> 정본이다. 요약하면: 포터블 = 플러그인(`CLAUDE-core.md` · `task-agent` · 스킬 7종 ·
+> 정본이다. 요약하면: 포터블 = 플러그인(`CLAUDE-core.md` · `task-agent` · 스킬 9종 ·
 > 워크플로 3종 · SessionStart 훅 · `profiles/hcg/`), 프로젝트별 = `.claude/project.md`(유일한
 > 인스턴스 슬롯) · 도메인/E2E 스킬 · `contracts/**` · 앱 코드. 규칙 자체는 아래와 같다.
 >

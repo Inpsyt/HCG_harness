@@ -9,6 +9,7 @@
   },
   "scripts": {
     "preinstall": "npx --yes only-allow npm",
+    "prepare": "node -e \"try{const c=require('child_process'),f=require('fs'),g=a=>c.execSync('git '+a,{stdio:['ignore','pipe','ignore']}).toString().trim(),h=g('rev-parse --show-toplevel')+'/.githooks/pre-push';if(f.existsSync(h)){try{g('config --get core.hooksPath')}catch{g('config core.hooksPath .githooks')}try{f.chmodSync(h,0o755)}catch{}}}catch{}\"",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

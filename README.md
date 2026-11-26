@@ -14,7 +14,7 @@ claude plugin install hcg-core@hcg-harness-marketplace
 
 | | 성격 | 대상 |
 |---|---|---|
-| **`hcg-core`** 0.1.6 | **기본** — 세션이 직접 일하고, 필요할 때만 병렬화한다 | **신규 프로젝트 전부** |
+| **`hcg-core`** 0.1.7 | **기본** — 세션이 직접 일하고, 필요할 때만 병렬화한다 | **신규 프로젝트 전부** |
 | `hcg-harness` 0.3.1 | 레거시(파이프라인) — 지금은 **hcg-core 로 넘어가는 다리** 역할만 | 기존 레거시 프로젝트의 이행 전용 |
 
 ---
@@ -23,7 +23,7 @@ claude plugin install hcg-core@hcg-harness-marketplace
 
 ### 프로젝트의 "일하는 방식"이 코드와 함께 산다
 
-설치하면 프로젝트에 이런 것들이 생긴다(30개 파일, `/hcg-core:init`):
+설치하면 프로젝트에 이런 것들이 생긴다(33개 파일, `/hcg-core:init`):
 
 ```
 CLAUDE.md                     # 세션이 매번 읽는 진입점
@@ -34,6 +34,7 @@ CLAUDE.md                     # 세션이 매번 읽는 진입점
   skills/                     # 도메인 규칙 · E2E 규약
 contracts/                    # ★ 공유 계약서 (SSOT)
   db-schema.md · api-spec.md · shared-types.ts · design-guide.md
+.githooks/pre-push            # 푸시 전 검증 게이트 (lint · tsc · test · build)
 apps/web/                     # 앱 골격 (선택 — 기존 앱이 있으면 --no-app)
 ```
 
@@ -60,6 +61,24 @@ apps/web/                     # 앱 골격 (선택 — 기존 앱이 있으면 -
   모킹했다면 **한 번은 실물로** 돌린다.
 - **개발 데이터로는 성능을 알 수 없다** — 목록·집계·문서 생성은 `project.md` 「운영 규모」의
   실제 규모로 재보고 **초 단위로 보고**한다.
+
+### 푸시 직전에 기계가 다시 확인한다
+
+세션의 완료 보고가 틀려도, 사람이 에이전트 없이 직접 푸시해도 걸리도록 **pre-push 훅**이
+같은 명령(lint · tsc · test · build)을 푸시 직전에 로컬에서 돌리고, 실패하면 푸시를 막는다.
+비용은 조건부다 — 앱·계약을 건드리지 않은 푸시(문서만 등)는 전부 건너뛰고, 스키마↔마이그레이션
+드리프트 검사는 **Prisma 파일을 바꾼 푸시에서만** 돈다.
+
+- 설치는 `npm install` 이 한다(앱 `package.json` 의 `prepare` 가 `core.hooksPath` 를 설정).
+  git 훅은 clone 으로 따라오지 않으므로, 설치가 빠진 클론은 세션 시작 때 한 줄로 알린다.
+- 드리프트 검사는 빈 DB 가 필요하다(`.env` 의 `SHADOW_DATABASE_URL`). 없거나 닿지 못하면
+  **경고만 하고 통과**시킨다 — 검사하지 못한 것과 어긋난 것은 다르다.
+- 의도적 우회는 `git push --no-verify`.
+
+**CI(GitHub Actions)는 기본으로 만들지 않는다.** main 에 푸시된 뒤 도는 CI 는 브랜치 보호가
+없으면 알림일 뿐 차단기가 아니다. 여러 사람이 PR 로 협업하는 프로젝트에서만 `init --ci` 로
+켠다(PR 필수 체크는 `--no-verify` 로 우회할 수 없다는 점이 훅과 다르다). 기존 앱에 하네스만
+얹는 `--no-app` 은 훅도 CI 도 만들지 않는다 — 둘 다 렌더한 앱 골격의 명령을 전제한다.
 
 ### 비개발자도 결과를 판단할 수 있다
 
@@ -134,15 +153,17 @@ hcg-core/
 ├─ CLAUDE-core.md          # 방법론 (60줄) — 작업 라우팅 + Operating Rules §0~§5
 ├─ agents/task-agent.md    # 풀스택 Task 실행 에이전트 1종 (역할 분할 없음)
 ├─ commands/               # /hcg-core:init · :upgrade
-├─ skills/                 # 7종
+├─ skills/                 # 9종
 │  ├─ parallel-tasks           # Task-축 병렬화 절차
 │  ├─ verification-ladder      # 검증 사다리 + 실측 보고 형식
 │  ├─ contract-authoring       # contracts/ 작성 규약
 │  ├─ codex-review             # 외부 교차모델 리뷰 (온디맨드)
+│  ├─ intake-audit             # 프로토타입 인수 진단 (read-only)
+│  ├─ promoting-db-to-prod     # DB 운영 이관 런북
 │  └─ db- · backend- · frontend-conventions   # HCG 표준 스택
 ├─ workflows/              # migrate · test-gen · converge
 ├─ hooks/                  # SessionStart(부트스트랩 안내) + PreToolUse 파괴적 명령 가드
-├─ profiles/hcg/           # 프로파일 + 템플릿 (init 이 렌더하는 30개 파일)
+├─ profiles/hcg/           # 프로파일 + 템플릿 (init 이 렌더하는 33개 파일 · `--ci` 면 +2)
 └─ scripts/
    ├─ bootstrap.mjs        # init · upgrade 엔진
    └─ run-headless.mjs     # 무인 실행 러너
@@ -151,9 +172,17 @@ hcg-core/
 **훅은 2종뿐**이다. 레거시는 4종(계약 잠금·편집마다 lint·Phase 게이트·컨텍스트)이었고, 그중 셋이
 모든 도구 호출에 프로세스를 띄우는 상시 비용이었다. 남긴 둘은 §2 분류로 가드레일이다 —
 SessionStart(세션당 1회)와 **파괴적 명령 가드**(0.1.6, matcher `Bash|PowerShell` 한정이라 편집
-경로 비용 0): `prisma migrate reset`·SQL DROP/TRUNCATE·루트 `rm -rf`·`git push --force` 를
-거부한다. 무인 실행(§5)이 `--dangerously-skip-permissions` 로 돌므로 그 경로에선 이 훅이
-**유일한 기계 방어선**이다. 오탐은 `HARNESS_DISABLE_DESTRUCTIVE_GUARD=1` 로 그 단계만 푼다.
+경로 비용 0): `prisma migrate reset`·DB 클라이언트로 보내는 SQL DROP/TRUNCATE·루트/홈/작업
+디렉터리의 `rm -rf`·`git push --force`(`+refspec` 포함)를 거부한다. 무인 실행(§5)이
+`--dangerously-skip-permissions` 로 돌므로 그 경로에선 이 훅이 **유일한 기계 방어선**이다.
+범위는 닫혀 있다 — `git reset --hard`·`git clean`·`DELETE FROM` 처럼 정상 경로에서 일상적인
+명령은 일부러 넣지 않았다(넣으면 가드레일이 과속방지턱이 된다).
+해제는 **사람의 스위치**다: `HARNESS_DISABLE_DESTRUCTIVE_GUARD=1` 을 Claude Code 를 띄운 환경
+(`settings.json` 의 `env` 또는 실행 셸)에 둔다. 훅은 세션 환경을 읽으므로 모델이 명령 앞에
+변수를 붙여서는 풀리지 않는다 — 무인 경로에서 모델이 스스로 가드를 끌 수 없다는 뜻이다.
+
+(이 플러그인 훅과 별개로, 프로젝트에는 **git pre-push 훅**이 렌더된다 — §1. 도구 호출이
+아니라 `git push` 에만 붙는다.)
 
 ### HCG 표준 스택
 
@@ -188,7 +217,7 @@ TanStack Query / Zustand / React Hook Form / Zod · Vitest + Playwright · featu
 ```bash
 node "$CLAUDE_PLUGIN_ROOT/scripts/run-headless.mjs" \
   --dir . --prompt-file task.txt \
-  --model claude-fable-5 --fallback claude-opus-5,claude-sonnet-5 \
+  --model claude-fable-5-2 --fallback claude-opus-5-5,claude-sonnet-5-5 \
   --verify "git diff --quiet && cd apps/web && npx tsc --noEmit && npx vitest run"
 ```
 
@@ -200,6 +229,9 @@ overloaded/unavailable 일 때 전용이라 **사용량 한도에는 발동하�
   뭉뚱그리면 후자에서 폴백 모델만 헛되이 소진한다.
 - **`--verify` 는 완주의 외부 증거** — 종료 신호는 "세션이 턴을 끝냈다"일 뿐 "과업이 끝났다"가
   아니다. 실제로 레거시 벤치마크에서 `exit 0` 인데 미완주인 사례가 나왔다.
+- **프롬프트는 stdin 으로 넘긴다** — Windows 에서 `claude` 는 `.cmd` 셔임이라 셸을 거치는데,
+  프롬프트를 인자로 실으면 공백에서 쪼개지고 줄바꿈에서 잘리며 `&` 뒤가 셸 명령으로 실행된다
+  (0.1.7 에서 수정). 셸을 거치는 `--model`·`--fallback`·`--budget` 값은 띄우기 전에 검증한다.
 - 종료 코드: `0` 완주 · `10` **조용한 미완주**(검증 실패) · `20` 모델 한도 · `21` 계정 한도 ·
   `1` 실행 오류. (`subtype` 은 오류 시에도 `"success"` 라 판정에 쓰지 않는다.)
 

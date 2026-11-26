@@ -65,3 +65,49 @@ test("깨진 마커 JSON → fail-open: init 안내로 강등 + exit 0", () => {
     assert.match(r.stdout, /\/hcg-core:init/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ── pre-push 훅 미설치 안내 (0.1.7) ───────────────────────────────────────────
+// git 훅은 clone 으로 따라오지 않는다 — 저장소에 훅이 있어도 core.hooksPath 가 빠진 클론에서는
+// 검증 게이트가 조용히 없다. 그 침묵을 세션 시작 때 한 줄로 깬다.
+
+function bootstrapped(gitConfig, { hook = true } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "hcgcore-hook-"));
+  mkdirSync(path.join(dir, ".claude"), { recursive: true });
+  writeFileSync(path.join(dir, ".claude", ".hcg-core.json"),
+    JSON.stringify({ harnessVersion: "0.1.7", profile: "hcg" }), "utf8");
+  if (hook) {
+    mkdirSync(path.join(dir, ".githooks"), { recursive: true });
+    writeFileSync(path.join(dir, ".githooks", "pre-push"), "#!/bin/sh\n", "utf8");
+  }
+  if (gitConfig !== null) {
+    mkdirSync(path.join(dir, ".git"), { recursive: true });
+    writeFileSync(path.join(dir, ".git", "config"), gitConfig, "utf8");
+  }
+  return dir;
+}
+
+test("훅이 있는데 core.hooksPath 미설정 → 설치 안내 한 줄", () => {
+  const dir = bootstrapped("[core]\n\tbare = false\n");
+  try {
+    const r = runHook(dir);
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /부트스트랩됨/);
+    assert.match(r.stdout, /git config core\.hooksPath \.githooks/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("설치됨 · 훅 없음 · git 저장소 아님 → 안내하지 않는다 (틀린 경고보다 침묵)", () => {
+  for (const dir of [
+    bootstrapped("[core]\n\thooksPath = .githooks\n"),
+    bootstrapped("[core]\n\thookspath=.husky\n"), // 다른 훅 관리자도 설치로 본다 — 덮어쓰라고 하지 않는다
+    bootstrapped("[core]\n\tbare = false\n", { hook: false }),
+    bootstrapped(null),
+  ]) {
+    try {
+      const r = runHook(dir);
+      assert.equal(r.status, 0);
+      assert.match(r.stdout, /부트스트랩됨/);
+      assert.doesNotMatch(r.stdout, /hooksPath/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

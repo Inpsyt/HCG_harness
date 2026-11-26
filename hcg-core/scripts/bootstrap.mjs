@@ -4,11 +4,11 @@
 // fail-closed: 오류 시 부분 기록 없이 비-0 종료.
 
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const NODE_FS = { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync };
+const NODE_FS = { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, chmodSync };
 
 /** 프로젝트명 → npm/디렉터리 안전 슬러그. 소문자·하이픈, 빈 결과는 "app". */
 export function slugify(name) {
@@ -269,7 +269,7 @@ export function planInit({ rendered, existing, mode = "strict" }) {
 // ── Task 8: IO 적용 + CLI main() (init·upgrade) ──────────────────────────────
 
 export function parseArgs(argv) {
-  const a = { mode: null, profile: null, projectName: null, appDir: null, target: null, profilesDir: null, initMode: "strict", app: true };
+  const a = { mode: null, profile: null, projectName: null, appDir: null, target: null, profilesDir: null, initMode: "strict", app: true, ci: false };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     const next = () => argv[++i];
@@ -282,6 +282,7 @@ export function parseArgs(argv) {
     else if (t === "--force") a.initMode = "force";
     else if (t === "--gap-fill") a.initMode = "gap-fill";
     else if (t === "--no-app") a.app = false;
+    else if (t === "--ci") a.ci = true;
   }
   if (!a.target) a.target = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   if (!a.profilesDir) {
@@ -291,11 +292,47 @@ export function parseArgs(argv) {
   return a;
 }
 
+/** git 훅 진입점(.githooks/<확장자 없는 이름>)인가 — POSIX 에서 실행 비트가 필요하다. */
+export function isHookEntry(relPath) {
+  return /^\.githooks\/[^./]+$/.test(relPath);
+}
+
+/**
+ * 선택(choices)에 따라 렌더 목록을 좁힌다 — init 과 upgrade 가 **같은 규칙**을 써야
+ * upgrade 가 init 이 일부러 빼둔 것을 되살리지 않는다.
+ *   - app=false : 앱 골격({{APP_DIR}}/)과 앱 전용 검증 배선(.githooks/ · .github/) 제외.
+ *                 훅·CI 가 돌리는 명령(lint·tsc·test·build)은 렌더한 앱 골격을 전제한다.
+ *   - ci=false  : .github/ 제외. 기본 검증 게이트는 pre-push 훅이고 CI 는 선택 항목이다.
+ */
+export function scopeRendered(rendered, choices) {
+  const appPrefix = `${toPosix(choices.appDir)}/`;
+  return rendered.filter((f) => {
+    if (f.relPath.startsWith(".github/")) return choices.app && choices.ci;
+    if (!choices.app) return !f.relPath.startsWith(appPrefix) && !f.relPath.startsWith(".githooks/");
+    return true;
+  });
+}
+
+/**
+ * upgrade 시 CI 선택값. 0.1.7 이전 마커에는 choices.ci 가 없다 — 그때는 CI 가 무조건
+ * 렌더됐으므로 **매니페스트에 ci.yml 이 있으면 켜진 것으로 본다**(이미 쓰는 프로젝트의
+ * 관리 파일을 조용히 방치하지 않는다). 없으면 꺼짐.
+ */
+export function resolveCiChoice(prev) {
+  if (typeof prev?.choices?.ci === "boolean") return prev.choices.ci;
+  return Boolean(prev?.manifest && prev.manifest[".github/workflows/ci.yml"]);
+}
+
 export function applyWrites(targetDir, writes, fs = NODE_FS) {
   for (const w of writes) {
     const abs = path.join(targetDir, w.relPath);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, w.content, "utf8");
+    // 훅은 sh 가 읽는다 — 플러그인 캐시가 autocrlf 로 체크아웃돼 템플릿이 CRLF 여도 LF 로 쓴다
+    // (`#!/bin/sh\r` 는 깨진다). 매니페스트 해시는 LF 정규화 기준이라 영향 없다.
+    const content = w.relPath.startsWith(".githooks/") ? normalizeForHash(w.content) : w.content;
+    fs.writeFileSync(abs, content, "utf8");
+    // 실행 비트 없는 훅을 git 은 (POSIX 에서) 조용히 무시한다. Windows 에서는 무해한 no-op.
+    if (isHookEntry(w.relPath)) { try { fs.chmodSync?.(abs, 0o755); } catch { /* best-effort */ } }
   }
 }
 
@@ -342,15 +379,12 @@ export function main(argv, deps = {}) {
         hint: "이미 부트스트랩된 프로젝트입니다(.claude/.hcg-core.json 존재). 템플릿 갱신은 /hcg-core:upgrade 를, 재생성을 강제하려면 --force 를 사용하세요." }));
       return 1;
     }
-    const choices = { projectName: args.projectName || profile.id, appDir: args.appDir || profile.appDir, app: args.app };
+    const choices = { projectName: args.projectName || profile.id, appDir: args.appDir || profile.appDir, app: args.app, ci: args.app && args.ci };
     let rendered;
     try { rendered = renderProfile({ templatesDir, profile, choices, fs }); }
     catch (e) { log(JSON.stringify({ ok: false, error: `render failed: ${e.message}` })); return 1; }
-    // --no-app: 앱 골격({{APP_DIR}} 렌더 경로)과 앱 전용 CI(.github/)를 제외 — 하네스 레이어만 생성.
-    if (!choices.app) {
-      const appPrefix = `${toPosix(choices.appDir)}/`;
-      rendered = rendered.filter((f) => !f.relPath.startsWith(appPrefix) && !f.relPath.startsWith(".github/"));
-    }
+    // --no-app / --ci 범위 적용 (규칙은 scopeRendered 주석).
+    rendered = scopeRendered(rendered, choices);
 
     const relPaths = rendered.map((f) => f.relPath);
     const existing = listExisting(args.target, relPaths, fs);
@@ -381,20 +415,18 @@ export function main(argv, deps = {}) {
   if (args.mode === "upgrade") {
     const prev = readMarker(args.target, fs);
     if (!prev) { log(JSON.stringify({ ok: false, error: "마커가 없습니다. 먼저 /hcg-core:init 를 실행하세요." })); return 1; }
-    const choices = { projectName: prev.choices?.projectName || profile.id, appDir: prev.choices?.appDir || profile.appDir, app: prev.choices?.app !== false };
+    const app = prev.choices?.app !== false;
+    const choices = { projectName: prev.choices?.projectName || profile.id, appDir: prev.choices?.appDir || profile.appDir, app, ci: app && resolveCiChoice(prev) };
     let rendered;
     try { rendered = renderProfile({ templatesDir, profile, choices, fs }); }
     catch (e) { log(JSON.stringify({ ok: false, error: `render failed: ${e.message}` })); return 1; }
-    // --no-app 지속: init 에서 앱 골격을 제외했으면 upgrade 도 동일 범위만 관리한다.
-    if (!choices.app) {
-      const appPrefix = `${toPosix(choices.appDir)}/`;
-      rendered = rendered.filter((f) => !f.relPath.startsWith(appPrefix) && !f.relPath.startsWith(".github/"));
-    }
+    // 선택 지속: init 에서 제외한 범위(--no-app · CI 미선택)는 upgrade 도 관리하지 않는다.
+    rendered = scopeRendered(rendered, choices);
 
     const currentHashes = hashExisting(args.target, rendered.map((f) => f.relPath), fs);
     const plan = planUpgrade({ rendered, prevManifest: prev.manifest || {}, currentHashes });
     applyWrites(args.target, plan.writes, fs);
-    const marker = { ...prev, profileVersion: profile.version || prev.profileVersion,
+    const marker = { ...prev, choices: { ...prev.choices, ci: choices.ci }, profileVersion: profile.version || prev.profileVersion,
       harnessVersion: deps.harnessVersion || readOwnPluginVersion(fs) || prev.harnessVersion, upgradedAt: nowIso(deps),
       manifest: finalizeManifest({
         rendered, prevManifest: prev.manifest || {}, currentHashes,

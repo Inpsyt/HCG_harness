@@ -1,0 +1,2 @@
+# 훅은 sh 가 읽는다 — CRLF 로 체크아웃되면 `#!/bin/sh\r` 로 깨진다.
+* text eol=lf

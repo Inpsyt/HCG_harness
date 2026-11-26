@@ -16,6 +16,9 @@ description: 프로젝트에 hcg-core 하네스(+선택형 앱 골격)를 부트
    - 앱 디렉터리: `apps/web` (기본 — v1 은 이 값 고정 권장)
    - **앱 골격 생성 여부**: 예(기본 — 빈 프로젝트) / 아니오(기존 앱에 하네스만 얹음 →
      하네스 레이어 + contracts 만 생성)
+   - **CI 사용 여부** (앱 골격 "예"일 때만 묻는다): 아니오(기본) / 예. 설명 한 줄을 함께 준다 —
+     "푸시 전 검증은 로컬 pre-push 훅이 기본으로 맡습니다. GitHub Actions CI 는 여러 사람이 PR 로
+     협업할 때만 켜면 됩니다." 혼자 또는 에이전트와 일하는 프로젝트는 아니오다.
    - **사용 규모** — 아래 3단계를 먼저 텍스트로 보여준 뒤 묻는다(도구에는 긴 설명을 담을 자리가
      없다). 자유 입력이 아니라 선택지로 묻는다 — 숫자를 물으면 "모르겠다"가 나온다.
 
@@ -36,7 +39,7 @@ description: 프로젝트에 hcg-core 하네스(+선택형 앱 골격)를 부트
 3. **init 실행**:
    `node "${CLAUDE_PLUGIN_ROOT}/scripts/bootstrap.mjs" --mode init --profile hcg --project-name "<NAME>" --app-dir "<APP_DIR>" --profiles-dir "${CLAUDE_PLUGIN_ROOT}/profiles" --target "${CLAUDE_PROJECT_DIR}"`
    (`<APP_DIR>` = 2단계 수집값, 기본 `apps/web`. "앱 골격 아니오"를 선택했으면 명령 끝에
-   `--no-app` 을 붙인다.)
+   `--no-app` 을 붙인다. "CI 예"를 선택했으면 `--ci` 를 붙인다 — `--no-app` 과 함께면 무효다.)
 4. **결과 해석** (JSON):
    - `ok:false, blocked:true` → 비어있지 않은 폴더. `--gap-fill`(없는 것만 채움) 또는
      `--force`(덮어씀) 재실행을 제안하고, 동의 시 해당 플래그로 3단계 재실행.
@@ -50,6 +53,11 @@ description: 프로젝트에 hcg-core 하네스(+선택형 앱 골격)를 부트
    모르겠어요」였으면 500명으로 채우되 **「가정값」이라고 명시**한다.
 6. **다음 단계 안내**:
    - `.claude/project.md`(인스턴스 슬롯)·도메인 스킬·`contracts/*` 를 채우라고 안내한다.
+   - **푸시 전 검증 훅**(앱 골격 생성 시): `.githooks/pre-push` 가 푸시 직전에 lint·tsc·test·build 를
+     돌려 실패하면 푸시를 막는다고 알린다. 설치는 git 저장소 안에서 `npm install` 을 하면 자동이다
+     (`prepare` 스크립트) — **`git init` 보다 `npm install` 을 먼저 했다면** 훅이 걸리지 않았으므로
+     `git config core.hooksPath .githooks` 를 1회 실행하라고 안내한다. 스키마 드리프트 검사를
+     쓰려면 `.env` 에 `SHADOW_DATABASE_URL`(빈 전용 DB)을 둔다 — 없으면 그 검사만 건너뛴다.
    - **UI 표준 확인**: 세션에 `ax-wireframe` 스킬이 있는지 확인하고, 없으면 "UI 작업 전
      ax-wireframe(HCG AX 전사 표준) 설치가 필요합니다"를 고지한다(설치 채널은 사내 배포 —
      이 플러그인은 사본을 싣지 않는다).
