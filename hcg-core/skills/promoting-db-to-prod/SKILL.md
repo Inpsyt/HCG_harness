@@ -35,6 +35,7 @@ description: Use when 로컬/개발 DB를 운영 DB 서버로 이관·승격할 
 ## 절차 (MariaDB 기준 · PG는 괄호)
 
 1. **사전**: 포트 도달성(`Test-NetConnection <host> -Port 3306`) + `SELECT VERSION()`. 대상에 같은 DB 있으면 **먼저 백업 덤프** 후 진행.
+   - **연결 여유**(공용 DB 서버면 필수): `SHOW VARIABLES LIKE 'max_connections'` · `SHOW STATUS LIKE 'Threads_connected'` · `SHOW VARIABLES LIKE 'wait_timeout'` 실측(PG: `SHOW max_connections` · `SELECT count(*) FROM pg_stat_activity`). 기준 2개 — ① `앱 인스턴스 수 × 풀 connectionLimit + 현재 연결 수 < max_connections` ② `풀 idleTimeout < wait_timeout`. 풀 값은 앱의 DB 클라이언트 설정(hcg 골격: `lib/db.ts` 기본값 + `DATABASE_URL` 쿼리)에서 읽는다. 넘으면 앱 풀을 낮출지 서버 한도를 올릴지 **질문** — 서버 설정은 세션이 바꾸지 않는다.
 2. **덤프** (세션이 수행 — 읽기 전용):
    ```bash
    mariadb-dump -u<u> -p'<pw>' -h127.0.0.1 -P3306 \
@@ -66,4 +67,4 @@ description: Use when 로컬/개발 DB를 운영 DB 서버로 이관·승격할 
 
 ## 완료 기준
 
-전 테이블 행수 일치(`diff` 출력 0) · migrate status up to date · 스모크 통과 · 백업 경로 보고. 하나라도 미충족이면 완료 선언 금지.
+전 테이블 행수 일치(`diff` 출력 0) · migrate status up to date · 스모크 통과 · 백업 경로 보고 · 연결 여유 계산 보고(공용 서버). 하나라도 미충족이면 완료 선언 금지.
